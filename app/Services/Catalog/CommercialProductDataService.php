@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Fuente oficial y centralizada de datos comerciales de productos para el chatbot
@@ -506,6 +507,7 @@ class CommercialProductDataService
 
         $activePromo = null;
         if ($product->relationLoaded('promociones')) {
+            /** @var \App\Models\Promocion|null $matchedPromo */
             $matchedPromo = ! empty($primary['promocion_id'])
                 ? $product->promociones->firstWhere('id', $primary['promocion_id'])
                 : null;

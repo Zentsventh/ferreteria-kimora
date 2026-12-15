@@ -60,8 +60,8 @@ class OrderStatusTool implements ToolInterface
             'total_pagado_formateado' => 'S/ '.number_format((float) $order->total, 2, '.', ','),
             'modalidad_entrega' => ($shipping['delivery_type'] ?? '') === 'tienda' ? 'Retiro en tienda' : 'Envío a domicilio',
             'distrito_destino' => $shipping['distrito'] ?? null,
-            'courier' => $order->envio?->empresa_envio ?? $order->courier_name,
-            'tracking' => $order->envio?->codigo_seguimiento ?? $order->tracking_number,
+            'courier' => $order->envio?->proveedor ?? $order->courier_name,
+            'tracking' => $order->envio?->tracking ?? $order->tracking_number,
         ];
     }
 }
