@@ -1,7 +1,0 @@
-import{j as n,R as h}from"./app-Blgb4j9w.js";function d(c=""){if(!c)return"";let l=String(c);if(typeof document<"u"&&/&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(l)){const t=document.createElement("textarea");t.innerHTML=l,l=t.value}return l.replace(/\u00a0/g," ").replace(/>\s+</g,"><").replace(/<\s*br\s*\/?\s*>/gi," ").replace(/<\s*li\b[^>]*>/gi,"• ").replace(/<\s*\/(?:li|p|div|ul|ol|h[1-6])\s*>/gi,`
-`).replace(/<\s*(?:p|div|ul|ol|h[1-6])\b[^>]*>/gi,`
-`).replace(/<\s*\/(?:strong|b)\s*>/gi,": ").replace(/<\/?[a-z][^>]*>/gi," ").replace(/:\s*:/g,":").replace(/\s+:/g,":").replace(/\r/g,"").replace(/[ \t]+/g," ").replace(/•[ \t]*\n[ \t]*/g,"• ").replace(/(^|\n)[ \t]*•[ \t]*(?=\n|$)/g,"$1").replace(/\n[ \t]*/g,`
-`).replace(/\n{3,}/g,`
-
-`).trim()}function m({value:c="",className:l=""}){const u=d(c).split(`
-`),t=[];let a=[],i=[];const g=(r,e)=>{const s=r.match(/^([^:]{2,48}):\s*(.*)$/);return s?n.jsxs(h.Fragment,{children:[n.jsxs("strong",{children:[s[1],":"]}),s[2]?` ${s[2]}`:""]},e):r},p=()=>{a.length&&(t.push(n.jsx("p",{children:a.map((r,e)=>n.jsxs(h.Fragment,{children:[e>0&&n.jsx("br",{}),g(r,e)]},e))},`p-${t.length}`)),a=[])},o=()=>{i.length&&(t.push(n.jsx("ul",{children:i.map((r,e)=>n.jsx("li",{children:g(r,e)},e))},`ul-${t.length}`)),i=[])};return u.forEach(r=>{const e=r.trim(),s=e.match(/^(?:[•*-]|\d+[.)])\s+(.*)$/);e?s?(p(),i.push(s[1])):(o(),a.push(e)):(p(),o())}),p(),o(),n.jsx("div",{className:l,children:t})}export{m as P,d};

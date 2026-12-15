@@ -28,97 +28,107 @@ class ProviderChain
             );
         }
 
-        // Limita intentos duplicados: como máximo una clave por proveedor y consulta.
+        // Fase 1: intenta una clave disponible por cada proveedor distinto (evita bloquearse si un proveedor entero alcanzó límite RPM).
+        // Fase 2: si ningún proveedor respondió en Fase 1, intenta las claves secundarias restantes que no estén en enfriamiento.
         $attemptedProviders = [];
-        foreach ($providers as $provider) {
-            if (isset($attemptedProviders[$provider['name']])) {
-                continue;
-            }
-            $cooldown = 'ai:quota:'.hash('sha256', $provider['name'].':'.$provider['key']);
-            if (Cache::has($cooldown)) {
-                continue;
-            }
-            $attemptedProviders[$provider['name']] = true;
+        $attemptedSlots = [];
 
-            try {
-                if ($provider['name'] === 'gemini') {
-                    $payload = [
-                        'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
-                        'contents' => $contents,
-                        'generationConfig' => ['temperature' => $temperature, 'maxOutputTokens' => $maxTokens],
-                    ];
-                    if ($tools !== []) {
-                        $payload['tools'] = [['functionDeclarations' => array_map(
-                            fn (array $tool) => $this->geminiTool($tool),
-                            $tools
-                        )]];
-                    }
-                    $model = $geminiModel ?: config('chatbot.model');
-                    $response = Http::withOptions(['verify' => config('services.gemini.ca_bundle') ?: config('http.ca_bundle') ?: true])
-                        ->withHeaders(['x-goog-api-key' => $provider['key']])->connectTimeout(2)->timeout(8)
-                        ->post(rtrim(config('omnichannel.gemini.base_url'), '/').'/'.$model.':generateContent', $payload);
-                    if ($response->successful()) {
-                        $content = $response->json('candidates.0.content');
-                        if (is_array($content) && ! empty($content['parts'])) {
-                            Cache::put('ai:preferred_provider', $provider['name'], now()->addMinutes(10));
-                            return ['content' => $content, 'tokens' => (int) $response->json('usageMetadata.totalTokenCount', 0), 'provider' => 'gemini'];
-                        }
-                    }
-                } else {
-                    $payload = [
-                        'model' => config('services.groq.model'),
-                        'messages' => $this->groqMessages($systemPrompt, $contents),
-                        'temperature' => $temperature,
-                        'max_completion_tokens' => $maxTokens,
-                    ];
-                    if ($tools !== []) {
-                        $payload['tools'] = array_map(fn ($tool) => ['type' => 'function', 'function' => [
-                            'name' => $tool['name'], 'description' => $tool['description'],
-                            'parameters' => $this->groqSchema($tool['parameters']),
-                        ]], $tools);
-                        $payload['tool_choice'] = 'auto';
-                    }
-                    $response = Http::withToken($provider['key'])->connectTimeout(2)->timeout(8)
-                        ->post('https://api.groq.com/openai/v1/chat/completions', $payload);
-                    if ($response->successful()) {
-                        $message = $response->json('choices.0.message', []);
-                        $parts = [];
-                        if (is_string($message['content'] ?? null) && trim($message['content']) !== '') {
-                            $parts[] = ['text' => $message['content']];
-                        }
-                        foreach ($message['tool_calls'] ?? [] as $call) {
-                            $parts[] = ['functionCall' => [
-                                'id' => $call['id'] ?? null,
-                                'name' => $call['function']['name'] ?? '',
-                                'args' => json_decode($call['function']['arguments'] ?? '{}', true) ?: [],
-                            ]];
-                        }
-                        if ($parts !== []) {
-                            Cache::put('ai:preferred_provider', $provider['name'], now()->addMinutes(10));
-                            return ['content' => ['role' => 'model', 'parts' => $parts],
-                                'tokens' => (int) $response->json('usage.total_tokens', 0), 'provider' => 'groq'];
-                        }
-                    }
+        foreach ([1, 2] as $pass) {
+            foreach ($providers as $provider) {
+                if (isset($attemptedSlots[$provider['slot']])) {
+                    continue;
                 }
+                if ($pass === 1 && isset($attemptedProviders[$provider['name']])) {
+                    continue;
+                }
+                $cooldown = 'ai:quota:'.hash('sha256', $provider['name'].':'.$provider['key']);
+                if (Cache::has($cooldown)) {
+                    continue;
+                }
+                $attemptedProviders[$provider['name']] = true;
+                $attemptedSlots[$provider['slot']] = true;
 
-                $status = $response->status();
-                $providerError = $response->json('error.message');
-                Log::warning('AI provider failed', [
-                    'provider' => $provider['name'],
-                    'slot' => $provider['slot'],
-                    'status' => $status,
-                    'api_error' => is_string($providerError)
-                        ? mb_substr(preg_replace('/(?:AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,})/', '[REDACTED]', strip_tags($providerError)), 0, 300)
-                        : null,
-                ]);
-                if ($status === 429) {
-                    $seconds = max(30, min(3600, (int) ($response->header('Retry-After') ?: 60)));
-                    Cache::put($cooldown, true, $seconds);
+                $connectTimeout = max(2, (int) config('chatbot.provider_connect_timeout_seconds', 4));
+                $timeout = max(5, (int) config('chatbot.provider_timeout_seconds', 15));
+
+                try {
+                    if ($provider['name'] === 'gemini') {
+                        $payload = [
+                            'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
+                            'contents' => $contents,
+                            'generationConfig' => ['temperature' => $temperature, 'maxOutputTokens' => $maxTokens],
+                        ];
+                        if ($tools !== []) {
+                            $payload['tools'] = [['functionDeclarations' => array_map(
+                                fn (array $tool) => $this->geminiTool($tool),
+                                $tools
+                            )]];
+                        }
+                        $model = $geminiModel ?: config('chatbot.model');
+                        $response = Http::withOptions(['verify' => config('services.gemini.ca_bundle') ?: config('http.ca_bundle') ?: true])
+                            ->withHeaders(['x-goog-api-key' => $provider['key']])->connectTimeout($connectTimeout)->timeout($timeout)
+                            ->post(rtrim(config('omnichannel.gemini.base_url'), '/').'/'.$model.':generateContent', $payload);
+                        if ($response->successful()) {
+                            $content = $response->json('candidates.0.content');
+                            if (is_array($content) && ! empty($content['parts'])) {
+                                Cache::put('ai:preferred_provider', $provider['name'], now()->addMinutes(10));
+                                return ['content' => $content, 'tokens' => (int) $response->json('usageMetadata.totalTokenCount', 0), 'provider' => 'gemini'];
+                            }
+                        }
+                    } else {
+                        $payload = [
+                            'model' => config('services.groq.model'),
+                            'messages' => $this->groqMessages($systemPrompt, $contents),
+                            'temperature' => $temperature,
+                            'max_completion_tokens' => $maxTokens,
+                        ];
+                        if ($tools !== []) {
+                            $payload['tools'] = array_map(fn ($tool) => ['type' => 'function', 'function' => [
+                                'name' => $tool['name'], 'description' => $tool['description'],
+                                'parameters' => $this->groqSchema($tool['parameters']),
+                            ]], $tools);
+                            $payload['tool_choice'] = 'auto';
+                        }
+                        $response = Http::withToken($provider['key'])->connectTimeout($connectTimeout)->timeout($timeout)
+                            ->post('https://api.groq.com/openai/v1/chat/completions', $payload);
+                        if ($response->successful()) {
+                            $message = $response->json('choices.0.message', []);
+                            $parts = [];
+                            if (is_string($message['content'] ?? null) && trim($message['content']) !== '') {
+                                $parts[] = ['text' => $message['content']];
+                            }
+                            foreach ($message['tool_calls'] ?? [] as $call) {
+                                $parts[] = ['functionCall' => [
+                                    'id' => $call['id'] ?? null,
+                                    'name' => $call['function']['name'] ?? '',
+                                    'args' => json_decode($call['function']['arguments'] ?? '{}', true) ?: [],
+                                ]];
+                            }
+                            if ($parts !== []) {
+                                Cache::put('ai:preferred_provider', $provider['name'], now()->addMinutes(10));
+                                return ['content' => ['role' => 'model', 'parts' => $parts],
+                                    'tokens' => (int) $response->json('usage.total_tokens', 0), 'provider' => 'groq'];
+                            }
+                        }
+                    }
+
+                    $status = $response->status();
+                    $providerError = $response->json('error.message');
+                    Log::warning('AI provider failed', [
+                        'provider' => $provider['name'],
+                        'slot' => $provider['slot'],
+                        'status' => $status,
+                        'api_error' => is_string($providerError)
+                            ? mb_substr(preg_replace('/(?:AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,})/', '[REDACTED]', strip_tags($providerError)), 0, 300)
+                            : null,
+                    ]);
+                    if ($status === 429) {
+                        $seconds = max(30, min(3600, (int) ($response->header('Retry-After') ?: 60)));
+                        Cache::put($cooldown, true, $seconds);
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('AI provider connection failed', ['provider' => $provider['name'], 'slot' => $provider['slot'], 'type' => get_class($e)]);
                 }
-                // A bad request from one provider/model should not prevent trying
-                // the remaining configured keys and providers.
-            } catch (\Throwable $e) {
-                Log::warning('AI provider connection failed', ['provider' => $provider['name'], 'slot' => $provider['slot'], 'type' => get_class($e)]);
             }
         }
 

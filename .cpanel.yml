@@ -185,6 +185,9 @@ deployment:
       "$PHP_BIN" artisan view:clear
       "$PHP_BIN" artisan event:clear
 
+      echo "Preparando memoria de conversaciones del chatbot..."
+      "$PHP_BIN" artisan migrate --force --path=database/migrations/2026_12_15_010000_add_context_memory_to_omnichannel_conversations.php
+
       if [ ! -e public/storage ] && [ ! -L public/storage ]; then
         "$PHP_BIN" artisan storage:link
       fi

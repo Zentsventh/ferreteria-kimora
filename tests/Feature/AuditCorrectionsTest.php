@@ -10,7 +10,8 @@ use App\Models\Omnichannel\OmnichannelMessage;
 use App\Models\Rol;
 use App\Models\Usuario;
 use App\Services\Analytics\AnalyticsService;
-use App\Services\Omnichannel\GeminiChatService;
+use App\Services\Chatbot\ChatbotService;
+use App\Services\Chatbot\Tools\TransferToAgentTool;
 use App\Services\Omnichannel\TicketAssignmentService;
 use App\Services\Omnichannel\WhatsAppService;
 use Illuminate\Database\Schema\Blueprint;
@@ -65,12 +66,15 @@ class AuditCorrectionsTest extends TestCase
         DB::table('omnichannel_chatbot_config')->update(['is_bot_active' => true]);
         $conversation = $this->conversation();
         $message = OmnichannelMessage::create(['conversation_id' => $conversation->id, 'contact_id' => $conversation->contact_id, 'channel' => 'whatsapp', 'direction' => 'inbound', 'message_type' => 'text', 'content' => 'Quiero un asesor', 'status' => 'delivered']);
-        $gemini = $this->mock(GeminiChatService::class);
-        $gemini->shouldReceive('generateResponse')->once()->andReturn(['type' => 'functionCall', 'data' => ['args' => []], 'tokens' => 0, 'duration_ms' => 0]);
+        $chatbot = $this->mock(ChatbotService::class);
+        $chatbot->shouldReceive('generateReplyResult')->once()->andReturnUsing(function () use ($conversation) {
+            (new TransferToAgentTool($conversation->id))->execute(['reason' => 'Solicita un asesor']);
+            return ['reply' => 'Tu solicitud quedó en espera de un asesor.', 'tokens' => 0, 'duration_ms' => 0, 'provider' => 'local'];
+        });
         $whatsapp = $this->mock(WhatsAppService::class);
         $whatsapp->shouldReceive('sendTextMessage')->once()->andReturn(['success' => true, 'data' => ['messages' => [['id' => 'reply-1']]]]);
         config(['broadcasting.default' => 'null']);
-        (new ProcessWhatsAppMessageJob($message->id))->handle($gemini, $whatsapp);
+        (new ProcessWhatsAppMessageJob($message->id))->handle($chatbot, $whatsapp);
         $this->assertSame('waiting', $conversation->fresh()->status);
         $this->assertNotNull($conversation->fresh()->waiting_since);
         $this->assertDatabaseHas('omnichannel_queues', ['conversation_id' => $conversation->id]);

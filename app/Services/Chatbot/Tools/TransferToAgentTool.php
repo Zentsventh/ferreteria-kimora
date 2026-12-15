@@ -4,30 +4,28 @@ declare(strict_types=1);
 
 namespace App\Services\Chatbot\Tools;
 
+use App\Events\Omnichannel\ConversationUpdated;
 use App\Models\Omnichannel\OmnichannelConversation;
 use App\Models\Omnichannel\OmnichannelMessage;
-use App\Models\Usuario;
-use Illuminate\Support\Facades\DB;
-use App\Events\Omnichannel\ConversationUpdated;
-use App\Events\Omnichannel\NewMessageReceived;
+use App\Services\Omnichannel\TicketAssignmentService;
+use App\Services\Storefront\CommercePolicy;
+use Illuminate\Support\Facades\Log;
 
 class TransferToAgentTool implements ToolInterface
 {
-    private ?int $conversationId;
-
-    public function __construct(?int $conversationId = null)
-    {
-        $this->conversationId = $conversationId;
-    }
+    public function __construct(
+        private ?int $conversationId = null,
+        private string $toolName = 'transferir_a_humano',
+    ) {}
 
     public function getName(): string
     {
-        return 'transferir_a_asesor';
+        return $this->toolName;
     }
 
     public function getDescription(): string
     {
-        return 'Transfiere la conversación a un asesor humano de atención al cliente. Usa esta función SOLAMENTE si el usuario está muy enojado, frustrado, o pide explícitamente hablar con un humano o asesor.';
+        return 'Gestiona la derivación a un asesor humano cuando el cliente lo solicita expresamente, presenta un reclamo complejo, problemas con pagos, solicitudes de devolución/garantía o consultas técnicas especializadas no disponibles en catálogo. Informa siempre con honestidad si hay un asesor en línea o brinda los canales oficiales.';
     }
 
     public function getParametersSchema(): array
@@ -37,103 +35,113 @@ class TransferToAgentTool implements ToolInterface
             'properties' => [
                 'reason' => [
                     'type' => 'STRING',
-                    'description' => 'El motivo por el cual se transfiere a un asesor humano.'
-                ]
+                    'description' => 'Motivo concreto por el cual se requiere atención humana (ej. "Reclamo de pedido", "Problema con pago", "Solicitud expresa de asesor").',
+                ],
             ],
-            'required' => ['reason']
+            'required' => ['reason'],
         ];
     }
 
     public function execute(array $arguments): array
     {
-        if (!$this->conversationId) {
-            return ['error' => 'No hay una conversación activa para transferir.'];
+        $identity = CommercePolicy::corporateIdentity();
+        $whatsapp = $identity['telefono_contacto'] ?: 'no configurado';
+        $email = $identity['email_contacto'] ?: 'no configurado';
+        $hours = $identity['contact_hours'] ?: 'no configurado';
+        $reason = trim((string) ($arguments['reason'] ?? 'Solicitud de asesor humano'));
+
+        $officialChannels = [
+            'whatsapp_oficial' => $whatsapp,
+            'correo_atencion' => $email,
+            'horario_atencion' => $hours,
+        ];
+
+        if (! $this->conversationId) {
+            return [
+                'transferencia_en_vivo' => false,
+                'asesor_conectado_ahora' => false,
+                'canales_oficiales' => $officialChannels,
+                'instruccion_respuesta' => "NO afirmes haber transferido la conversación en vivo. Comparte amablemente los canales oficiales directos de atención humana: WhatsApp {$whatsapp} y correo {$email} ({$hours}).",
+            ];
         }
 
         $conversation = OmnichannelConversation::find($this->conversationId);
-        
-        if (!$conversation) {
-            return ['error' => 'Conversación no encontrada.'];
+        if (! $conversation) {
+            return [
+                'transferencia_en_vivo' => false,
+                'asesor_conectado_ahora' => false,
+                'canales_oficiales' => $officialChannels,
+                'instruccion_respuesta' => "NO afirmes haber transferido el chat. Proporciona los canales oficiales: WhatsApp {$whatsapp} y correo {$email}.",
+            ];
         }
 
-        // Obtener IDs de usuarios que están actualmente conectados (activos en los últimos 15 minutos)
-        $onlineUserIds = DB::table('sessions')
-            ->whereNotNull('user_id')
-            ->where('last_activity', '>=', now()->subMinutes(15)->getTimestamp())
-            ->pluck('user_id')
-            ->unique();
-
-        // Obtener solo los asesores activos que están conectados
-        $asesores = Usuario::whereHas('roles', function($q) {
-            $q->where('nombre', 'asesor');
-        })
-        ->where('estado', 'activo')
-        ->whereIn('id', $onlineUserIds)
-        ->get();
-
-        if ($asesores->isEmpty()) {
-            return ['success' => false, 'message' => 'En este momento todos nuestros asesores se encuentran desconectados. Por favor, deja tu mensaje o intenta de nuevo más tarde.'];
-        }
-
-        $asesorSeleccionado = null;
-        $minChats = 3; // Límite máximo de chats simultáneos por asesor
-
-        foreach ($asesores as $asesor) {
-            $activeChats = OmnichannelConversation::where('assigned_user_id', $asesor->id)
-                ->whereIn('status', ['human_active', 'bot_active'])
-                ->where('assigned_user_id', '!=', null)
-                ->whereNull('resolved_at')
-                ->count();
-                
-            // Buscamos el asesor con menos chats, siempre que sea < 3
-            if ($activeChats < $minChats) {
-                $minChats = $activeChats;
-                $asesorSeleccionado = $asesor;
-            }
-        }
-
-        if (!$asesorSeleccionado) {
-            return ['success' => false, 'message' => 'Todos nuestros asesores están ocupados atendiendo el límite máximo de chats. Por favor aguarda unos minutos o continúa interactuando conmigo.'];
-        }
-
-        // Asignar al asesor seleccionado
-        $conversation->update([
-            'assigned_user_id' => $asesorSeleccionado->id,
-            'status' => 'human_active',
-            'is_bot_paused' => true,
-            'bot_paused_at' => now(),
-            'bot_paused_by' => $asesorSeleccionado->id,
-            'auto_assigned' => true,
-        ]);
-
-        $agentName = trim($asesorSeleccionado->nombres . ' ' . $asesorSeleccionado->apellidos);
-        
-        // Mensaje interno de asignación
-        OmnichannelMessage::create([
-            'conversation_id' => $conversation->id,
-            'contact_id' => $conversation->contact_id,
-            'user_id' => $asesorSeleccionado->id,
-            'channel' => $conversation->channel,
-            'direction' => 'outbound',
-            'message_type' => 'text',
-            'content' => "Chat asignado automáticamente al asesor {$agentName}. Motivo de transferencia: " . ($arguments['reason'] ?? 'Sin motivo especifico'),
-            'is_internal_note' => true,
-            'status' => 'sent',
-        ]);
-
-        // Emitir evento para el panel Omnicanal sin interrumpir la transferencia si Reverb no está disponible
         try {
-            broadcast(new ConversationUpdated($conversation->load('assignedUser')))->toOthers();
+            app(TicketAssignmentService::class)->handoffToHuman($conversation);
+            $conversation->refresh();
         } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning('Omnichannel realtime unavailable during TransferToAgentTool', [
-                'conversation_id' => $conversation->id,
-                'type' => get_class($e),
+            Log::warning('Handoff assignment lock unavailable; falling back to channel guidance.', [
+                'conversation_id' => $this->conversationId,
+                'exception' => get_class($e),
             ]);
+            return [
+                'transferencia_en_vivo' => false,
+                'solicitud_registrada' => false,
+                'canales_oficiales' => $officialChannels,
+                'instruccion_respuesta' => 'No afirmes haber registrado o transferido la solicitud. Ofrece los canales de contacto configurados.',
+            ];
+        }
+
+        // Registrar nota interna de contexto para el equipo de soporte
+        try {
+            OmnichannelMessage::create([
+                'conversation_id' => $conversation->id,
+                'contact_id' => $conversation->contact_id,
+                'channel' => $conversation->channel,
+                'direction' => 'outbound',
+                'message_type' => 'text',
+                'content' => "Solicitud de atención humana registrada. Motivo: {$reason}",
+                'is_internal_note' => true,
+                'status' => 'sent',
+            ]);
+        } catch (\Throwable) {
+            // Continuar aunque falle la nota interna
+        }
+
+        // Caso A: Sí hay un asesor conectado y fue asignado en tiempo real
+        if ($conversation->status === 'human_active' && $conversation->assigned_user_id !== null) {
+            try {
+                broadcast(new ConversationUpdated($conversation))->toOthers();
+            } catch (\Throwable) {
+                // El panel usa polling si Reverb no está activo
+            }
+
+            return [
+                'transferencia_en_vivo' => true,
+                'asesor_conectado_ahora' => true,
+                'canales_oficiales' => $officialChannels,
+                'instruccion_respuesta' => "Se asignó la conversación a un asesor humano en línea. Infórmale al cliente con cordialidad que un asesor de Ferretería KIMORA atenderá su consulta en breve por este medio, y compártele también el WhatsApp oficial {$whatsapp} como canal directo.",
+            ];
+        }
+
+        // Mantener el estado waiting para que la cola pueda asignar la conversación.
+        $subjectPrefix = 'Requiere asesor: '.mb_substr($reason, 0, 80);
+        $conversation->update([
+            'priority' => in_array($conversation->priority, ['high', 'urgent'], true) ? $conversation->priority : 'high',
+            'subject' => mb_substr($subjectPrefix, 0, 250),
+        ]);
+
+        try {
+            broadcast(new ConversationUpdated($conversation->refresh()))->toOthers();
+        } catch (\Throwable) {
+            // Ignorar si Reverb está apagado
         }
 
         return [
-            'success' => true, 
-            'message' => "¡Listo! Te he transferido con nuestro asesor {$agentName}, quien se conectará en breve para ayudarte."
+            'transferencia_en_vivo' => false,
+            'asesor_conectado_ahora' => false,
+            'solicitud_registrada' => true,
+            'canales_oficiales' => $officialChannels,
+            'instruccion_respuesta' => "En este momento no hay un asesor conectado en vivo en este panel, por lo que NO debes afirmar que has transferido la conversación en tiempo real. Informa con total honestidad que dejaste registrada su solicitud prioritaria y bríndale atención inmediata a través de nuestros canales oficiales directos: WhatsApp {$whatsapp} o correo {$email} (horario: {$hours}).",
         ];
     }
 }

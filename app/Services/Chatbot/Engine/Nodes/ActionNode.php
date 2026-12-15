@@ -33,9 +33,9 @@ class ActionNode
             } else {
                 $tool = $this->tools[$functionName];
                 try {
-                    $result = $tool->execute($args);
-                } catch (\Exception $e) {
-                    $result = 'No se pudo completar la consulta. Solicita ayuda de un asesor.';
+                    $result = $tool->execute(is_array($args) ? $args : []);
+                } catch (\Throwable $e) {
+                    $result = 'No se pudo completar la consulta en este momento. Ofrece ayuda o canales oficiales de atención.';
                 }
             }
 

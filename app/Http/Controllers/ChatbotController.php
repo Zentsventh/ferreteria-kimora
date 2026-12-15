@@ -11,6 +11,7 @@ use App\Jobs\Omnichannel\ProcessWebChatbotMessageJob;
 use App\Models\Omnichannel\OmnichannelContact;
 use App\Models\Omnichannel\OmnichannelConversation;
 use App\Models\Omnichannel\OmnichannelMessage;
+use App\Services\Chatbot\ChatbotSecurityGuard;
 use App\Services\Omnichannel\TicketAssignmentService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -20,7 +21,8 @@ use Illuminate\Support\Facades\Log;
 class ChatbotController extends Controller
 {
     public function __construct(
-        private readonly TicketAssignmentService $ticketAssignmentService
+        private readonly TicketAssignmentService $ticketAssignmentService,
+        private readonly ChatbotSecurityGuard $securityGuard,
     ) {}
 
     /**
@@ -35,7 +37,17 @@ class ChatbotController extends Controller
         $authUser = auth()->user();
 
         // El último mensaje es el del usuario
-        $lastUserMessage = end($messages)['text'] ?? '';
+        $lastUserMessage = trim((string) (end($messages)['text'] ?? ''));
+
+        $dedupActor = $authUser ? 'user:'.$authUser->getAuthIdentifier() : 'session:'.$sessionId;
+        $isDuplicate = $lastUserMessage !== '' && ! $this->securityGuard->acquireDuplicateLock($dedupActor, $lastUserMessage);
+        if ($isDuplicate) {
+            return response()->json([
+                'success' => true,
+                'duplicate' => true,
+                'processing_in_background' => false,
+            ]);
+        }
 
         try {
             DB::beginTransaction();
@@ -47,6 +59,7 @@ class ChatbotController extends Controller
             $conversation = $this->resolveActiveConversation($contact);
 
             // 3. Guardar el mensaje del usuario entrante si hay un mensaje
+            $inboundMessageId = null;
             if ($lastUserMessage) {
                 $inboundMessage = OmnichannelMessage::create([
                     'conversation_id' => $conversation->id,
@@ -88,7 +101,9 @@ class ChatbotController extends Controller
                 ProcessWebChatbotMessageJob::dispatchAfterResponse(
                     $conversation->id,
                     $contact->id,
-                    $messages
+                    $messages,
+                    $inboundMessageId,
+                    $authUser ? (int) $authUser->getAuthIdentifier() : null
                 );
             }
 

@@ -2,6 +2,8 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Database\Schema\Blueprint;
 
 return new class extends Migration
 {
@@ -10,11 +12,15 @@ return new class extends Migration
      */
     public function up(): void
     {
-        try {
+        if (DB::getDriverName() === 'sqlite') {
+            foreach (['omnichannel_conversations', 'omnichannel_messages'] as $table) {
+                Schema::table($table, function (Blueprint $blueprint) {
+                    $blueprint->enum('channel', ['whatsapp', 'messenger', 'instagram', 'web'])->change();
+                });
+            }
+        } else {
             DB::statement("ALTER TABLE omnichannel_conversations MODIFY COLUMN channel ENUM('whatsapp', 'messenger', 'instagram', 'web')");
             DB::statement("ALTER TABLE omnichannel_messages MODIFY COLUMN channel ENUM('whatsapp', 'messenger', 'instagram', 'web')");
-        } catch (\Exception $e) {
-            // Ignore in SQLite
         }
     }
 
@@ -23,8 +29,6 @@ return new class extends Migration
      */
     public function down(): void
     {
-        Schema::table('omnichannel_tables', function (Blueprint $table) {
-            //
-        });
+        // Preserve existing web conversations on rollback.
     }
 };

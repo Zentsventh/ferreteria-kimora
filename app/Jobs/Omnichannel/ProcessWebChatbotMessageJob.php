@@ -25,7 +25,9 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
     public function __construct(
         public int $conversationId,
         public int $contactId,
-        public array $messagesHistory
+        public array $messagesHistory,
+        public ?int $inboundMessageId = null,
+        public ?int $verifiedCustomerId = null
     ) {}
 
     public function handle(ChatbotService $chatbotService): void
@@ -36,8 +38,16 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
             return; // If bot was paused in the meantime, abort.
         }
 
+        if ($this->inboundMessageId && OmnichannelMessage::where('conversation_id', $this->conversationId)
+            ->where('direction', 'outbound')
+            ->where('metadata->inbound_message_id', $this->inboundMessageId)
+            ->exists()) {
+            return;
+        }
+
         $history = OmnichannelMessage::where('conversation_id', $this->conversationId)
             ->where('is_internal_note', false)
+            ->when($this->inboundMessageId, fn ($query) => $query->where('id', '<=', $this->inboundMessageId))
             ->orderByDesc('id')
             ->limit(20)
             ->get()
@@ -50,7 +60,11 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
             ->all();
 
         try {
-            $reply = trim($chatbotService->getReply($history, $this->conversationId, $this->contactId));
+            $verifiedCustomerId = (int) $conversation->contact_id === $this->contactId
+                && $this->verifiedCustomerId !== null
+                && (int) $conversation->contact?->usuario_id === $this->verifiedCustomerId
+                ? $this->verifiedCustomerId : null;
+            $reply = trim($chatbotService->getReply($history, $this->conversationId, $this->contactId, verifiedCustomerId: $verifiedCustomerId));
             $isAiGenerated = true;
         } catch (Throwable $exception) {
             // Keep provider credentials and raw errors out of logs and customer messages.
@@ -69,6 +83,11 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
         }
 
         $outboundMessage = DB::transaction(function () use ($conversation, $reply, $isAiGenerated) {
+            OmnichannelConversation::whereKey($this->conversationId)->lockForUpdate()->firstOrFail();
+            if ($this->inboundMessageId && OmnichannelMessage::where('conversation_id', $this->conversationId)
+                ->where('direction', 'outbound')->where('metadata->inbound_message_id', $this->inboundMessageId)->exists()) {
+                return null;
+            }
             $message = OmnichannelMessage::create([
                 'conversation_id' => $this->conversationId,
                 'contact_id' => $this->contactId,
@@ -78,6 +97,7 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
                 'content' => $reply,
                 'status' => 'sent',
                 'is_ai_generated' => $isAiGenerated,
+                'metadata' => $this->inboundMessageId ? ['inbound_message_id' => $this->inboundMessageId] : null,
             ]);
 
             $conversation->update([
@@ -88,6 +108,10 @@ class ProcessWebChatbotMessageJob implements ShouldQueue
 
             return $message;
         });
+
+        if (! $outboundMessage) {
+            return;
+        }
 
         // Polling is the fallback, so a realtime transport failure must not lose the reply.
         try {

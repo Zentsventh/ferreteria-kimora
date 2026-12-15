@@ -155,7 +155,7 @@ class ProcessIncomingWebhookJob implements ShouldQueue
         if ($conversation->status === 'bot_active' && $from && $type === 'text') {
             $settings = ChatbotConfig::first();
             if ($settings && $settings->is_bot_active) {
-                ProcessWhatsAppMessageJob::dispatch($inboundMessage->id)->onConnection('database')->onQueue('default');
+                ProcessWhatsAppMessageJob::dispatch($inboundMessage->id)->onConnection('database')->onQueue('default')->afterCommit();
             }
         }
     }

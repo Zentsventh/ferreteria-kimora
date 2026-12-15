@@ -4,55 +4,87 @@ declare(strict_types=1);
 
 namespace App\Services\Chatbot\Tools;
 
-use App\Models\Variante;
-use Illuminate\Support\Facades\DB;
+use App\Services\Catalog\CommercialProductDataService;
+use App\Services\Chatbot\ConversationContextService;
 
 class ProductSearchTool implements ToolInterface
 {
-    public array $lastResults = [];
+    public function __construct(
+        private ?int $conversationId = null,
+    ) {}
 
-    public function getName(): string { return 'buscar_productos'; }
+    public function getName(): string
+    {
+        return 'buscar_productos';
+    }
 
     public function getDescription(): string
     {
-        return 'Busca productos y variantes activos por nombre o SKU. Devuelve precios actuales en soles y stock disponible.';
+        return 'Busca herramientas, maquinarias y productos reales en el catálogo de Ferretería KIMORA con precios vigentes en soles (incluyendo promociones y descuentos activos), stock real de almacén, especificaciones técnicas y enlace directo. Tolera errores ortográficos, sinónimos (ej. esmeril/moladora -> amoladora, disco para fierro) y filtros por presupuesto, marca, categoría u ofertas.';
     }
 
     public function getParametersSchema(): array
     {
-        return ['type' => 'OBJECT', 'properties' => ['query' => ['type' => 'STRING', 'description' => 'Nombre, modelo o SKU del producto']], 'required' => ['query']];
+        return [
+            'type' => 'OBJECT',
+            'properties' => [
+                'query' => [
+                    'type' => 'STRING',
+                    'description' => 'Término de búsqueda, modelo, SKU, tipo de herramienta o trabajo (ej: "amoladora DWT 4 1/2 600W", "taladro para concreto", "disco para fierro"). Puede ir vacío si filtras por presupuesto u ofertas.',
+                ],
+                'precio_max' => [
+                    'type' => 'NUMBER',
+                    'description' => 'Presupuesto o precio máximo en soles (PEN), por ejemplo 100 para "menos de 100 soles".',
+                ],
+                'precio_min' => [
+                    'type' => 'NUMBER',
+                    'description' => 'Precio mínimo en soles (PEN), opcional.',
+                ],
+                'marca' => [
+                    'type' => 'STRING',
+                    'description' => 'Filtro opcional por marca (ej: "DWT", "Crown", "Bosch", "Dewalt", "Mitoshi").',
+                ],
+                'categoria' => [
+                    'type' => 'STRING',
+                    'description' => 'Filtro opcional por categoría o familia (ej: "Amoladoras", "Taladros", "Soldadoras", "Compresoras").',
+                ],
+                'solo_con_stock' => [
+                    'type' => 'BOOLEAN',
+                    'description' => 'Si es true, devuelve únicamente productos con stock disponible inmediato.',
+                ],
+                'solo_ofertas' => [
+                    'type' => 'BOOLEAN',
+                    'description' => 'Si es true, devuelve únicamente productos con promoción o descuento activo vigente.',
+                ],
+                'ordenar_por' => [
+                    'type' => 'STRING',
+                    'description' => 'Criterio opcional: "relevancia", "precio_asc" (más económicos primero), "precio_desc" o "descuento".',
+                ],
+            ],
+        ];
     }
 
     public function execute(array $args): mixed
     {
-        $search = mb_substr(trim((string) ($args['query'] ?? '')), 0, 120);
-        if (mb_strlen($search) < 2) {
-            return ['message' => 'Indica al menos dos letras del producto o modelo.'];
-        }
-        $stopWords = ['quiero', 'busco', 'necesito', 'dame', 'muestra', 'mostrar', 'tienen', 'tiene', 'hay', 'venden', 'vender', 'comprar', 'un', 'una', 'unos', 'unas', 'el', 'la', 'los', 'las', 'de', 'del', 'para', 'por', 'favor', 'precio', 'precios', 'stock', 'disponible', 'disponibilidad'];
-        $terms = array_values(array_filter(
-            array_slice(preg_split('/\s+/u', $search) ?: [], 0, 12),
-            fn ($term) => ! in_array(mb_strtolower($term), $stopWords, true)
-        ));
-        if ($terms === []) {
-            $terms = [$search];
-        }
-        $query = Variante::with('producto')->where('activo', true)->whereHas('producto', fn ($q) => $q->where('activo', true));
-        foreach ($terms as $term) {
-            $like = '%'.str_replace(['%', '_'], '', $term).'%';
-            $query->where(fn ($q) => $q->where('sku', 'like', $like)->orWhereHas('producto', fn ($p) => $p->where('nombre', 'like', $like)));
-        }
-        $variants = $query->orderBy('precio')->limit(5)->get();
-        $reserved = $variants->isNotEmpty()
-            ? DB::table('reservas_stock')->whereIn('variante_id', $variants->pluck('id'))->where('expires_at', '>', now())
-                ->groupBy('variante_id')->selectRaw('variante_id, SUM(cantidad) as cantidad')->pluck('cantidad', 'variante_id')
-            : collect();
-        $this->lastResults = $variants->map(fn ($v) => [
-            'producto_id' => $v->producto_id, 'variante_id' => $v->id, 'nombre' => $v->producto->nombre,
-            'sku' => $v->sku, 'precio_soles' => (float) $v->precio,
-            'stock_disponible' => max(0, (int) $v->stock - (int) $reserved->get($v->id, 0)),
-        ])->all();
+        $catalog = app(CommercialProductDataService::class);
+        $result = $catalog->search($args);
 
-        return $this->lastResults ?: ['message' => 'No encontré coincidencias. Indica una marca o un modelo más corto.'];
+        if (($result['encontrados'] ?? 0) === 0) {
+            return [
+                'encontrados' => 0,
+                'mensaje' => 'Herramienta no encontrada en el catálogo actual con esos criterios. Sugiere verificar el modelo/marca o ampliar el presupuesto.',
+                'filtros_aplicados' => $result['filtros_aplicados'] ?? [],
+            ];
+        }
+
+        if ($this->conversationId) {
+            app(ConversationContextService::class)->recordProductConsultation(
+                $this->conversationId,
+                $result['productos'],
+                $result['filtros_aplicados'] ?? []
+            );
+        }
+
+        return $result;
     }
 }

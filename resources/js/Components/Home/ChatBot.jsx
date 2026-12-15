@@ -159,7 +159,11 @@ export default function ChatBot({ user, openRequest = 0 }) {
             return;
         }
         const timer = setTimeout(() => setWaitingNote(true), 7000);
-        return () => clearTimeout(timer);
+        const timeout = setTimeout(() => {
+            setIsLoading(false);
+            setMessages(prev => [...prev, { role: 'bot', text: 'La respuesta está demorando más de lo esperado. Puedes intentarlo nuevamente o contactar a un asesor desde los canales de la tienda.' }]);
+        }, 120000);
+        return () => { clearTimeout(timer); clearTimeout(timeout); };
     }, [isLoading]);
 
     // Enviar mensaje a Laravel / Gemini
@@ -194,6 +198,10 @@ export default function ChatBot({ user, openRequest = 0 }) {
                 }
             } else if (data.success) {
                 if (data.is_bot_paused) setIsLoading(false);
+                else if (data.duplicate && !data.processing_in_background) {
+                    setIsLoading(false);
+                    setMessages(prev => [...prev, { role: 'bot', text: 'Tu mensaje anterior ya se recibió. Espera un momento o vuelve a intentarlo.' }]);
+                }
             } else {
                 setIsLoading(false);
                 setMessages(prev => [...prev, { role: 'bot', text: 'Lo siento, hubo un error al procesar tu solicitud.' }]);

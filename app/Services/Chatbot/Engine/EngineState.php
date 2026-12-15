@@ -20,6 +20,10 @@ class EngineState
 
     public int $maxIterations;
 
+    public int $totalTokens = 0;
+
+    public string $lastProvider = 'gemini';
+
     public function __construct(array $initialMessages, int $maxIterations = 5)
     {
         $this->messages = $initialMessages;

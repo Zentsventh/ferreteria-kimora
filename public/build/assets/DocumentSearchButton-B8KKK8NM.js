@@ -1,0 +1,1 @@
+import{j as e}from"./app-C2XEJffk.js";function c({lookup:a,style:n,className:t}){return a.canSearch?e.jsx("button",{type:"button",className:t||"mac-btn",style:n,onClick:a.search,disabled:a.loading,"aria-label":"Buscar datos del documento",children:a.loading?"Buscando…":"Buscar"}):null}export{c as D};

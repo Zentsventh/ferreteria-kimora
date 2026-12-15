@@ -4,45 +4,40 @@ declare(strict_types=1);
 
 namespace App\Services\Chatbot\Engine;
 
-use App\Services\Chatbot\Engine\Nodes\AgentNode;
+use App\Services\Chatbot\ChatbotSecurityGuard;
 use App\Services\Chatbot\Engine\Nodes\ActionNode;
+use App\Services\Chatbot\Engine\Nodes\AgentNode;
 
 class ChatbotWorkflow
 {
-    private AgentNode $agentNode;
-    private ActionNode $actionNode;
-
-    public function __construct(AgentNode $agentNode, ActionNode $actionNode)
-    {
-        $this->agentNode = $agentNode;
-        $this->actionNode = $actionNode;
-    }
+    public function __construct(
+        private AgentNode $agentNode,
+        private ActionNode $actionNode,
+    ) {}
 
     public function run(EngineState $state): string
     {
         while ($state->iteration < $state->maxIterations) {
             $state->iteration++;
 
-            // 1. Ejecutar AgentNode (LLM)
-            $this->agentNode->execute($state);
+            // En la última iteración permitida, desactivar nuevas llamadas a herramientas para sintetizar respuesta final con los datos ya reunidos
+            $allowTools = $state->iteration < $state->maxIterations;
+            $this->agentNode->execute($state, $allowTools);
 
-            // Si hay error en la red o en la API, devolvemos el error inmediatamente
             if ($state->errorMessage) {
                 return $state->errorMessage;
             }
 
-            // 2. Si el LLM pide usar una tool, ejecutamos ActionNode y seguimos el bucle
             if ($state->pendingToolCall) {
                 $this->actionNode->execute($state);
                 continue;
             }
 
-            // 3. Si el LLM dio una respuesta de texto, hemos terminado el flujo
             if ($state->finalResponse) {
                 return $state->finalResponse;
             }
         }
 
-        return "Lo siento, la operación tomó demasiado tiempo. Por favor intenta de nuevo.";
+        return app(ChatbotSecurityGuard::class)->buildControlledFallbackReply();
     }
 }
