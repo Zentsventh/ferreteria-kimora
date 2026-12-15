@@ -49,6 +49,8 @@ class ChatbotCommercialSafetyTest extends TestCase
         $this->assertSame(20, $chat['descuento_porcentaje']);
         $this->assertSame(0, $chat['stock_disponible']);
         $this->assertEquals($store->stock, $chat['stock_disponible']);
+        $search = $catalog->search(['query' => 'moladora']);
+        $this->assertSame($product, $search['productos'][0]['id']);
 
         DB::table('stock_almacen')->insert(['almacen_id' => $warehouse, 'variante_id' => $variant, 'cantidad' => 4]);
         DB::table('promociones')->where('id', $promo)->update(['fecha_fin' => now()->subDay()->toDateString()]);
