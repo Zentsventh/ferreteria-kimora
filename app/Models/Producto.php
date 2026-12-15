@@ -109,6 +109,7 @@ class Producto extends Model implements Auditable
         return $query->where('activo', true);
     }
 
+    /** @return BelongsToMany<Promocion, $this> */
     public function promociones(): BelongsToMany
     {
         return $this->belongsToMany(Promocion::class, 'producto_promocion', 'producto_id', 'promocion_id')

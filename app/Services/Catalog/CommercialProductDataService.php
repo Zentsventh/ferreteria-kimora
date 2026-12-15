@@ -507,7 +507,6 @@ class CommercialProductDataService
 
         $activePromo = null;
         if ($product->relationLoaded('promociones')) {
-            /** @var \App\Models\Promocion|null $matchedPromo */
             $matchedPromo = ! empty($primary['promocion_id'])
                 ? $product->promociones->firstWhere('id', $primary['promocion_id'])
                 : null;
